@@ -22,8 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install requests beautifulsoup4
@@ -81,7 +81,7 @@ jobs:
               while url:
                   soup = load(url)
                   found = 0
-                  for a in soup.find_all("a", href=re.compile("/find-a-meeting/.")):
+                  for a in soup.find_all("a", href=re.compile(r"/find-a-meeting/.|post_type=event_listing")):
                       h = a.find("h4")
                       if not h:
                           continue
@@ -102,8 +102,9 @@ jobs:
                           elif t:
                               extra.append(t)
                       out.append(dict(name=clean(h.get_text(" ")), loc=loc, time=when, extra=" ".join(extra), url=urljoin(BASE, a["href"]).replace(BASE, "https://gamblersanonymous.org")))
-                  text = soup.get_text(" ")
-                  if not found and "No matching events" not in text:
+                  text = clean(soup.get_text(" "))
+                  empty = "No matching events" in text or ("Search Results" not in text and "Reset" in text and "Open Meeting" in text)
+                  if not found and not empty:      # a state with no meetings just shows the search form
                       stop(f"GA's page layout looks different at {url}, so the list could not be read. The old list is still in place.")
                   nxt = next((a["href"] for a in soup.find_all("a", href=re.compile("paged=")) if clean(a.get_text()) in ("»", "Next", "Next »")), None)
                   page += 1
@@ -117,15 +118,21 @@ jobs:
                           return d[:3]
               return ""
 
+          AB = dict(zip(STATES, "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split()))
+
           def split_place(loc, state):
-              p = [x.strip() for x in loc.split(",") if x.strip()]
-              if p and p[-1].lower() in ("united states", "usa"):
-                  p.pop()
-              zipc = p.pop() if p and re.fullmatch(r"\d{5}(-\d{4})?", p[-1]) else ""
-              if p and p[-1].lower() == state.lower():
-                  p.pop()
-              city = p.pop() if len(p) > 1 else (p[0] if p else "")
-              return ", ".join(p) if p and p != [city] else "", city, zipc
+              """GA writes the ZIP before or after the country, with or without commas."""
+              s = re.sub(r",?\s*\b(United States( of America)?|USA)\b", " ", loc, flags=re.I)
+              zipc = ""
+              z = list(re.finditer(r"[\s,](\d{5})(-\d{4})?(?=[\s,]*$)", s))
+              if z:
+                  zipc = z[-1].group(1)
+                  s = s[: z[-1].start()]
+              s = re.sub(rf"[\s,]+({re.escape(state)}|{AB[state]})\.?[\s,]*$", "", s.rstrip(" ,"), flags=re.I)
+              p = [clean(x) for x in s.split(",") if clean(x)]
+              if len(p) > 1:
+                  return ", ".join(p[:-1]), p[-1], zipc
+              return "", p[0] if p else "", zipc
 
           def locate(m):
               for q in (f"{m['address']}, {m['city']}, {m['state']} {m['zip']}", f"{m['zip']}, {m['state']}, USA" if m["zip"] else "", f"{m['city']}, {m['state']}, USA"):
@@ -175,9 +182,10 @@ jobs:
                   got = listing(f"{BASE}/usa-meetings/?city&state={quote(st)}&zipcode&radius&term=147&weekday&country")
                   print(st, len(got))
                   for g in got:
-                      if g["url"] in seen:
+                      same = (g["name"], g["loc"], g["time"], g["extra"])
+                      if g["url"] in seen or same in seen:
                           continue
-                      seen.add(g["url"])
+                      seen.update((g["url"], same))
                       a, c, z = split_place(g["loc"], st)
                       town = re.split(r"\s+G\.?A\.?\b", g["name"])[0].strip()
                       if not a and town and c.lower().endswith(" " + town.lower()):      # street and town written together
@@ -236,9 +244,9 @@ jobs:
               for what, x, y, gone in (("In-person", old, new, r1), ("Online", oldv, newv, r2)):
                   if len(gone) > .15 * len(x):
                       worry.append(f"{what}: {len(gone)} of {len(x)} meetings disappeared at once")
-              bad = [m for m in new + newv if not m["time"]]
+              bad = [m for m in new + newv if not m["time"] or not (m.get("day") or day_of(m))]
               if len(bad) > .05 * len(new + newv):
-                  worry.append(f"{len(bad)} meetings have no time")
+                  worry.append(f"{len(bad)} meetings have no day or time")
               if MODE.startswith("preview"):
                   return report("## Preview only. Nothing was changed\n\n" + ("**Would stop and ask:** " + "; ".join(worry) + "\n\n" if worry else "") + body)
               if worry and not MODE.startswith("accept"):
