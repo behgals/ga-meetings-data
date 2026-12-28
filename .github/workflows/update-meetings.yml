@@ -120,14 +120,30 @@ jobs:
 
           AB = dict(zip(STATES, "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split()))
 
+          DC = r"Washington,?\s*D\.?\s*C\.?|District of Columbia"
+
+          def tidy(loc):
+              """Drop the country, and pull off the ZIP."""
+              s = re.sub(r",?\s*\b(United States( of America)?|USA)\b", " ", loc, flags=re.I)
+              z = list(re.finditer(r"[\s,](\d{5})(-\d{4})?(?=[\s,.]*$)", s))
+              return (s[: z[-1].start()], z[-1].group(1)) if z else (s, "")
+
+          def state_of(loc, searched):
+              """GA's search for Virginia also returns West Virginia, and Kansas returns Kansas City, Missouri, so trust the address."""
+              s = tidy(loc)[0].rstrip(" ,.")
+              if re.search(rf"({DC})\.?$", s, re.I):
+                  return "Washington D.C."
+              for st in sorted(STATES, key=len, reverse=True):
+                  if re.search(rf"(^|[\s,]){st}$", s, re.I):
+                      return st
+              m = re.search(r"[\s,]([A-Z]{2})$", s)
+              return next((st for st in STATES if m and AB[st] == m.group(1)), None) or searched
+
           def split_place(loc, state):
               """GA writes the ZIP before or after the country, with or without commas."""
-              s = re.sub(r",?\s*\b(United States( of America)?|USA)\b", " ", loc, flags=re.I)
-              zipc = ""
-              z = list(re.finditer(r"[\s,](\d{5})(-\d{4})?(?=[\s,]*$)", s))
-              if z:
-                  zipc = z[-1].group(1)
-                  s = s[: z[-1].start()]
+              s, zipc = tidy(loc)
+              if state == "Washington D.C.":
+                  return clean(re.sub(rf"[\s,]*({DC})\.?[\s,]*$", "", s.rstrip(" ,"), flags=re.I)), "Washington", zipc
               s = re.sub(rf"[\s,]+({re.escape(state)}|{AB[state]})\.?[\s,]*$", "", s.rstrip(" ,"), flags=re.I)
               p = [clean(x) for x in s.split(",") if clean(x)]
               if len(p) > 1:
@@ -186,11 +202,14 @@ jobs:
                       if g["url"] in seen or same in seen:
                           continue
                       seen.update((g["url"], same))
-                      a, c, z = split_place(g["loc"], st)
+                      home = state_of(g["loc"], st)
+                      if home not in STATES:      # D.C. has no page on the website yet
+                          continue
+                      a, c, z = split_place(g["loc"], home)
                       town = re.split(r"\s+G\.?A\.?\b", g["name"])[0].strip()
                       if not a and town and c.lower().endswith(" " + town.lower()):      # street and town written together
                           a, c = c[: -len(town)].strip(" ,"), town
-                      m = dict(name=g["name"], address=a, city=c, state=st, zip=z, time=g["time"], extra=g["extra"], url=g["url"], lat=None, lng=None, day=day_of(g))
+                      m = dict(name=g["name"], address=a, city=c, state=home, zip=z, time=g["time"], extra=g["extra"], url=g["url"], lat=None, lng=None, day=day_of(g))
                       o = was.get(g["url"])
                       if o and o.get("lat") and (o["address"], o["city"], o["zip"]) == (a, c, z):
                           m["lat"], m["lng"] = o["lat"], o["lng"]
@@ -222,7 +241,7 @@ jobs:
                   minus = [b[u] for u in b if u not in a]
                   moved = [(b[u], a[u], [k for k in keys if clean(str(b[u].get(k))) != clean(str(a[u].get(k)))]) for u in a if u in b]
                   return plus, minus, [x for x in moved if x[2]]
-              p1, r1, c1 = diff(old, new, ["day", "time", "address", "city"])
+              p1, r1, c1 = diff(old, new, ["day", "time", "address", "city", "state"])
               p2, r2, c2 = diff(oldv, newv, ["time"])
 
               line = lambda m: f"- {m['name']}, {m['time'] or 'no time listed'}" + (f", {m['address']}, {m['city']}, {m['state']}" if "city" in m else "") + f" ([GA page]({m['url']}))"
@@ -240,6 +259,8 @@ jobs:
               # ---- safety checks ----
               count = lambda l: {s: sum(m["state"] == s for m in l) for s in STATES}
               b, a = count(old), count(new)
+              text = ['Meetings per state: ' + ', '.join(f'{s} {a[s]}' for s in STATES)]
+              body = body.replace('\n\n', '\n\n' + text[0] + '\n\n', 1)
               worry = [f"{s} went from {b[s]} meetings to none" for s in STATES if b[s] >= 3 and not a[s]]
               for what, x, y, gone in (("In-person", old, new, r1), ("Online", oldv, newv, r2)):
                   if len(gone) > .15 * len(x):
