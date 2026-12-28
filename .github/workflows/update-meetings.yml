@@ -1,0 +1,281 @@
+name: Update meetings
+
+on:
+  schedule:
+    - cron: "17 8 * * 1"      # every Monday, about 3 or 4 AM Eastern
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What should it do?
+        type: choice
+        default: preview only
+        options: [preview only, update, accept big changes]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency: meetings
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests beautifulsoup4
+      - name: Read GA's meeting pages
+        id: read
+        shell: python
+        env:
+          MODE: ${{ inputs.mode || 'update' }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          import json, os, re, sys, time
+          from urllib.parse import quote, urljoin
+          import requests
+          from bs4 import BeautifulSoup
+
+          BASE = os.environ.get("GA_BASE", "https://gamblersanonymous.org")
+          GEO = os.environ.get("GEO_BASE", "https://nominatim.openstreetmap.org")
+          WAIT = float(os.environ.get("WAIT", "2"))          # seconds between page loads, so we are easy on GA's site
+          MODE = os.environ.get("MODE", "update")            # preview, update, or accept big changes
+          STATES = """Alabama,Alaska,Arizona,Arkansas,California,Colorado,Connecticut,Delaware,Florida,Georgia,Hawaii,Idaho,Illinois,Indiana,Iowa,Kansas,Kentucky,Louisiana,Maine,Maryland,Massachusetts,Michigan,Minnesota,Mississippi,Missouri,Montana,Nebraska,Nevada,New Hampshire,New Jersey,New Mexico,New York,North Carolina,North Dakota,Ohio,Oklahoma,Oregon,Pennsylvania,Rhode Island,South Carolina,South Dakota,Tennessee,Texas,Utah,Vermont,Virginia,Washington,West Virginia,Wisconsin,Wyoming""".split(",")
+          DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+          WEB = requests.Session()
+          WEB.headers["User-Agent"] = "GANearMe meeting list updater (https://ganearme.com, ganearme@behgals.com)"
+          TIME = re.compile(r"\d{1,2}:\d{2}\s*[AP]M(?:\s*[-–]\s*\d{1,2}:\d{2}\s*[AP]M)?", re.I)
+
+          def stop(msg):
+              print("::error::" + msg)
+              report("## Nothing was changed\n\n" + msg)
+              sys.exit(1)
+
+          def report(text):
+              open("report.md", "w").write(text + "\n")
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text + "\n")
+
+          def load(url):
+              err = ""
+              for n in range(4):
+                  time.sleep(WAIT * (1 + 4 * n))
+                  try:
+                      r = WEB.get(url, timeout=40)
+                      if r.status_code == 200:
+                          return BeautifulSoup(r.text, "html.parser")
+                      err = f"it answered {r.status_code}"
+                  except requests.RequestException as e:
+                      err = type(e).__name__
+              stop(f"Could not open {url} ({err}). The old list is still in place.")
+
+          def clean(s):
+              return re.sub(r"\s+", " ", s or "").strip()
+
+          def listing(first):
+              """Read every page of one search."""
+              out, url, page = [], first, 1
+              while url:
+                  soup = load(url)
+                  found = 0
+                  for a in soup.find_all("a", href=re.compile("/find-a-meeting/.")):
+                      h = a.find("h4")
+                      if not h:
+                          continue
+                      found += 1
+                      loc, when, extra = "", "", []
+                      for p in a.find_all("p"):
+                          t = clean(p.get_text(" "))
+                          if t.startswith("Location:"):
+                              loc = clean(t[9:])
+                          elif t.startswith("Time:"):
+                              t = clean(t[5:])
+                              m = TIME.search(t)
+                              when = clean(m.group(0)) if m else ""
+                              if m:
+                                  t = clean(t[:m.start()] + " " + t[m.end():])
+                              if t:
+                                  extra.append(t)
+                          elif t:
+                              extra.append(t)
+                      out.append(dict(name=clean(h.get_text(" ")), loc=loc, time=when, extra=" ".join(extra), url=urljoin(BASE, a["href"]).replace(BASE, "https://gamblersanonymous.org")))
+                  text = soup.get_text(" ")
+                  if not found and "No matching events" not in text:
+                      stop(f"GA's page layout looks different at {url}, so the list could not be read. The old list is still in place.")
+                  nxt = next((a["href"] for a in soup.find_all("a", href=re.compile("paged=")) if clean(a.get_text()) in ("»", "Next", "Next »")), None)
+                  page += 1
+                  url = urljoin(BASE, nxt) if nxt and page < 80 else None
+              return out
+
+          def day_of(m):
+              for src in (m["name"], m["url"]):
+                  for d in DAYS:
+                      if d.lower() in src.lower():
+                          return d[:3]
+              return ""
+
+          def split_place(loc, state):
+              p = [x.strip() for x in loc.split(",") if x.strip()]
+              if p and p[-1].lower() in ("united states", "usa"):
+                  p.pop()
+              zipc = p.pop() if p and re.fullmatch(r"\d{5}(-\d{4})?", p[-1]) else ""
+              if p and p[-1].lower() == state.lower():
+                  p.pop()
+              city = p.pop() if len(p) > 1 else (p[0] if p else "")
+              return ", ".join(p) if p and p != [city] else "", city, zipc
+
+          def locate(m):
+              for q in (f"{m['address']}, {m['city']}, {m['state']} {m['zip']}", f"{m['zip']}, {m['state']}, USA" if m["zip"] else "", f"{m['city']}, {m['state']}, USA"):
+                  if not q:
+                      continue
+                  time.sleep(max(1.1, WAIT) if WAIT else 0)
+                  try:
+                      r = WEB.get(f"{GEO}/search?format=json&countrycodes=us&limit=1&q={quote(q)}", timeout=30).json()
+                      if r:
+                          return round(float(r[0]["lat"]), 6), round(float(r[0]["lon"]), 6)
+                  except Exception as e:
+                      print("map lookup problem:", type(e).__name__)
+              return None
+
+          ZONES = dict(eastern=1, central=0, mountain=-1, pacific=-2)
+          WEST = {"California": 2, "Nevada": 2, "Washington": 2, "Oregon": 2, "Arizona": 2, "Hawaii": 5, "Alaska": 3, "Colorado": 1, "Utah": 1, "New Mexico": 1, "Montana": 1, "Wyoming": 1, "Idaho": 1}
+          MID = {"Illinois", "Texas", "Wisconsin", "Iowa", "Missouri", "Minnesota", "Oklahoma", "Kansas", "Nebraska", "Louisiana", "Arkansas", "Mississippi", "Alabama", "Tennessee", "North Dakota", "South Dakota"}
+
+          def central(m):
+              """Start time in Central, which the website uses to work out each meeting's zone."""
+              t = re.match(r"(\d{1,2}):(\d{2})\s*([AP])M", m["time"], re.I)
+              if not t:
+                  return ""
+              z = re.search(r"\b(eastern|central|mountain|pacific)\b|\b([ECMP])[SD]?T\b", m["extra"], re.I)
+              if z:
+                  word = (z.group(1) or dict(E="eastern", C="central", M="mountain", P="pacific")[z.group(2).upper()]).lower()
+                  add = -ZONES[word]
+              else:
+                  add = WEST.get(m["state"], 0 if m["state"] in MID else -1)
+              h = (int(t.group(1)) % 12 + (12 if t.group(3).upper() == "P" else 0) + add) % 24
+              return f"{h % 12 or 12}:{t.group(2)} {'PM' if h >= 12 else 'AM'} CT"
+
+          def read(path):
+              seen, out = set(), []
+              for m in json.load(open(path)):
+                  if m["url"] not in seen:
+                      seen.add(m["url"])
+                      out.append(m)
+              return out
+
+          def main():
+              old, oldv = read("meetings_final.json"), read("virtual_meetings.json")
+              was, wasv = {m["url"]: m for m in old}, {m["url"]: m for m in oldv}
+
+              new, seen = [], set()
+              for st in STATES:
+                  got = listing(f"{BASE}/usa-meetings/?city&state={quote(st)}&zipcode&radius&term=147&weekday&country")
+                  print(st, len(got))
+                  for g in got:
+                      if g["url"] in seen:
+                          continue
+                      seen.add(g["url"])
+                      a, c, z = split_place(g["loc"], st)
+                      town = re.split(r"\s+G\.?A\.?\b", g["name"])[0].strip()
+                      if not a and town and c.lower().endswith(" " + town.lower()):      # street and town written together
+                          a, c = c[: -len(town)].strip(" ,"), town
+                      m = dict(name=g["name"], address=a, city=c, state=st, zip=z, time=g["time"], extra=g["extra"], url=g["url"], lat=None, lng=None, day=day_of(g))
+                      o = was.get(g["url"])
+                      if o and o.get("lat") and (o["address"], o["city"], o["zip"]) == (a, c, z):
+                          m["lat"], m["lng"] = o["lat"], o["lng"]
+                      new.append(m)
+
+              newv, seenv = [], set()
+              for d in DAYS:
+                  got = listing(f"{BASE}/virtual-meetings/?city&country=United%20States&weekday={d}&term=133")
+                  print("Online", d, len(got))
+                  for g in got:
+                      if g["url"] in seenv:
+                          continue
+                      seenv.add(g["url"])
+                      st = max((s for s in STATES if re.search(rf"\b{s}\b", g["name"])), key=len, default="")
+                      m = dict(name=g["name"], location="", time=g["time"], extra=g["extra"], url=g["url"], type="virtual", state=st, time_ct="", time_original=g["time"])
+                      o = wasv.get(g["url"])
+                      if o:
+                          m["state"] = st or o["state"]
+                          if "http" in o["extra"] and "http" not in m["extra"] and re.sub(r"\D", "", o["extra"].split("http")[0]) == re.sub(r"\D", "", m["extra"]):
+                              m["extra"] = o["extra"]
+                      zone = lambda x: re.findall(r"eastern|central|mountain|pacific", x["extra"], re.I)
+                      m["time_ct"] = o["time_ct"] if o and o["time"] == m["time"] and zone(o) == zone(m) else central(m)
+                      newv.append(m)
+
+              # ---- what changed ----
+              def diff(before, after, keys):
+                  b, a = {m["url"]: m for m in before}, {m["url"]: m for m in after}
+                  plus = [a[u] for u in a if u not in b]
+                  minus = [b[u] for u in b if u not in a]
+                  moved = [(b[u], a[u], [k for k in keys if clean(str(b[u].get(k))) != clean(str(a[u].get(k)))]) for u in a if u in b]
+                  return plus, minus, [x for x in moved if x[2]]
+              p1, r1, c1 = diff(old, new, ["day", "time", "address", "city"])
+              p2, r2, c2 = diff(oldv, newv, ["time"])
+
+              line = lambda m: f"- {m['name']}, {m['time'] or 'no time listed'}" + (f", {m['address']}, {m['city']}, {m['state']}" if "city" in m else "") + f" ([GA page]({m['url']}))"
+              text = [f"In person: {len(old)} before, {len(new)} now. Online: {len(oldv)} before, {len(newv)} now.\n"]
+              for title, plus, minus, moved in (("In person", p1, r1, c1), ("Online", p2, r2, c2)):
+                  if plus:
+                      text += [f"### {title}: {len(plus)} new", *map(line, plus), ""]
+                  if minus:
+                      text += [f"### {title}: {len(minus)} gone from GA's site", *map(line, minus), ""]
+                  if moved:
+                      text += [f"### {title}: {len(moved)} changed"] + [f"- [{a['name']}]({a['url']}): " + "; ".join(f"{k} was {b.get(k) or 'blank'}, now {a.get(k) or 'blank'}" for k in ks) for b, a, ks in moved] + [""]
+              body = "\n".join(text)
+              print(body)
+
+              # ---- safety checks ----
+              count = lambda l: {s: sum(m["state"] == s for m in l) for s in STATES}
+              b, a = count(old), count(new)
+              worry = [f"{s} went from {b[s]} meetings to none" for s in STATES if b[s] >= 3 and not a[s]]
+              for what, x, y, gone in (("In-person", old, new, r1), ("Online", oldv, newv, r2)):
+                  if len(gone) > .15 * len(x):
+                      worry.append(f"{what}: {len(gone)} of {len(x)} meetings disappeared at once")
+              bad = [m for m in new + newv if not m["time"]]
+              if len(bad) > .05 * len(new + newv):
+                  worry.append(f"{len(bad)} meetings have no time")
+              if MODE.startswith("preview"):
+                  return report("## Preview only. Nothing was changed\n\n" + ("**Would stop and ask:** " + "; ".join(worry) + "\n\n" if worry else "") + body)
+              if worry and not MODE.startswith("accept"):
+                  stop("This looks like too big a change to trust: " + "; ".join(worry) + ". If it is right, run it again and choose 'accept big changes'.\n\n" + body)
+
+              lost = []
+              for m in new:
+                  if m["lat"] is None:
+                      spot = locate(m)
+                      if spot:
+                          m["lat"], m["lng"] = spot
+                      else:
+                          lost.append(m)
+              if lost:
+                  body += f"\n### {len(lost)} left off because their address could not be found on the map\n" + "\n".join(map(line, lost))
+                  new = [m for m in new if m["lat"] is not None]
+              for path, l in (("meetings_final.json", new), ("virtual_meetings.json", newv)):
+                  json.dump(l, open(path, "w"), ensure_ascii=False, separators=(",", ":"))
+              open("last_checked.txt", "w").write(time.strftime("%Y-%m-%d") + "\n")
+              changed = bool(p1 or r1 or c1 or p2 or r2 or c2 or lost)
+              report(("## Meeting list updated\n\n" if changed else "## Checked. No changes this week\n\n") + body)
+              if changed and os.environ.get("GITHUB_OUTPUT"):
+                  open(os.environ["GITHUB_OUTPUT"], "a").write("changed=yes\n")
+
+          main()
+
+      - name: Save the new list
+        if: inputs.mode != 'preview only'
+        run: |
+          git config user.name "Meeting updater"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add meetings_final.json virtual_meetings.json last_checked.txt
+          git diff --cached --quiet || (git commit -m "Update meetings" && git push)
+      - name: Send me the summary
+        if: steps.read.outputs.changed == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head -c 60000 report.md > short.md
+          gh issue create --title "Meeting list updated $(date +%F)" --body-file short.md
