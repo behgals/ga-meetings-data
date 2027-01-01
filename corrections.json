@@ -1,0 +1,81 @@
+[
+  {
+    "id": "drop-ny-thursday-duplicate-46230",
+    "match": {
+      "url": "https://gamblersanonymous.org/?post_type=event_listing&p=46230"
+    },
+    "action": "drop",
+    "note": "Duplicate of New York G.A. - Thursday at 125 West 14th Street; keep p=45936"
+  },
+  {
+    "id": "oakland-monday-address",
+    "match": {
+      "url": "https://gamblersanonymous.org/?post_type=event_listing&p=40329"
+    },
+    "action": "set",
+    "set": {
+      "address": "7900 Mountain Blvd",
+      "city": "Oakland"
+    }
+  },
+  {
+    "id": "thousand-palms-tuesday-zip",
+    "match": {
+      "url": "https://gamblersanonymous.org/find-a-meeting/thousand-palms-g-a-spanish-speaking-friday/",
+      "name": "Thousand Palms G.A. Spanish Speaking - Tuesday",
+      "day": "Tuesday",
+      "address": "32700 Desert Moon Drive",
+      "city": "Thousand Palms"
+    },
+    "action": "set",
+    "set": {
+      "zip": "92276"
+    }
+  },
+  {
+    "id": "delray-monday-city",
+    "match": {
+      "url": "https://gamblersanonymous.org/?post_type=event_listing&p=41039"
+    },
+    "action": "set",
+    "set": {
+      "city": "Delray Beach"
+    }
+  },
+  {
+    "id": "delray-womens-thursday-address",
+    "match": {
+      "url": "https://gamblersanonymous.org/?post_type=event_listing&p=47248"
+    },
+    "action": "set",
+    "set": {
+      "address": "1700 Lake Ida Road"
+    }
+  },
+  {
+    "id": "anoka-ramsey-thursday-address",
+    "match": {
+      "url": "https://gamblersanonymous.org/find-a-meeting/anoka-ramsey-g-a-thursday/",
+      "name": "Anoka/Ramsey G.A. - Thursday",
+      "day": "Thursday",
+      "address": "",
+      "city": "850 South Street Anoka"
+    },
+    "action": "set",
+    "set": {
+      "address": "850 South Street",
+      "city": "Anoka"
+    }
+  },
+  {
+    "id": "lincoln-tuesday-suite",
+    "match": {
+      "url": "https://gamblersanonymous.org/?post_type=event_listing&p=42826"
+    },
+    "action": "set",
+    "set": {
+      "address": "3200 O Street, Suite 5",
+      "city": "Lincoln"
+    }
+  }
+]

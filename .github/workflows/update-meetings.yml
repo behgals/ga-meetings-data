@@ -215,6 +215,13 @@ jobs:
                           m["lat"], m["lng"] = o["lat"], o["lng"]
                       new.append(m)
 
+              import apply_corrections
+              new = apply_corrections.apply_to_meetings(new)
+              for m in new:
+                  o = was.get(m["url"])
+                  if o and m.get("lat") is None and o.get("lat") and (o["address"], o["city"], o["zip"]) == (m["address"], m["city"], m["zip"]):
+                      m["lat"], m["lng"] = o["lat"], o["lng"]
+
               newv, seenv = [], set()
               for d in DAYS:
                   got = listing(f"{BASE}/virtual-meetings/?city&country=United%20States&weekday={d}&term=133")
@@ -293,6 +300,9 @@ jobs:
                   open(os.environ["GITHUB_OUTPUT"], "a").write("changed=yes\n")
 
           main()
+
+      - name: Apply data corrections
+        run: python apply_corrections.py
 
       - name: Save the new list
         if: inputs.mode != 'preview only'
