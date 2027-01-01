@@ -77,5 +77,37 @@
       "address": "3200 O Street, Suite 5",
       "city": "Lincoln"
     }
+  },
+  {
+    "id": "drop-waterford-saturday-duplicate",
+    "match": {
+      "url": "https://gamblersanonymous.org/find-a-meeting/waterford-g-a-saturday-2/"
+    },
+    "action": "drop",
+    "note": "Duplicate of Waterford G.A. Saturday at 49 Rope Ferry Road; keep waterford-g-a-saturday"
+  },
+  {
+    "id": "drop-indialantic-monday-thursday-slug",
+    "match": {
+      "url": "https://gamblersanonymous.org/find-a-meeting/indialantic-g-a-thursday/"
+    },
+    "action": "drop",
+    "note": "Duplicate of Indialantic G.A. Monday at 3050 Highway A1A; keep p=40542, whose slug and notes match the Monday listing"
+  },
+  {
+    "id": "drop-sioux-city-sunday-jones-sparse",
+    "match": {
+      "url": "https://gamblersanonymous.org/find-a-meeting/sioux-city-g-a-sunday/"
+    },
+    "action": "drop",
+    "note": "Sparser duplicate of Sioux City Sunday at 420 Jones Street; keep sioux-city-g-a-sunday-2"
+  },
+  {
+    "id": "drop-sioux-city-sunday-jackson-sparse",
+    "match": {
+      "url": "https://gamblersanonymous.org/find-a-meeting/sioux-city-g-a-sunday-3/"
+    },
+    "action": "drop",
+    "note": "Sparser duplicate of Sioux City Sunday at 2801 Jackson Street; keep sioux-city-g-a-sunday-4"
   }
 ]
