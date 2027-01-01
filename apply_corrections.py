@@ -30,6 +30,29 @@ DAY_ABBR = {
     "sun": "Sun",
 }
 
+ZERO_WIDTH_RE = re.compile("[\u200b\u200c\u200d\ufeff]")
+
+# Word-boundary spelling fixes for notes and address fields. URLs are left alone.
+# Each pair is (wrong, right); replacement keeps the original capitalization.
+SPELLING_FIXES = [
+    ("stiars", "stairs"),
+    ("uptairs", "upstairs"),
+    ("minitries", "ministries"),
+    ("candelight", "candlelight"),
+    ("decature", "Decatur"),
+    ("weseley", "Wesley"),
+    ("vinyard", "vineyard"),
+    ("baracuda", "Barracuda"),
+    ("pavillion", "pavilion"),
+    ("lakwood", "Lakewood"),
+    ("Frankin Street", "Franklin Street"),
+    ("Meetst", "Meets"),
+    ("ahll", "hall"),
+    ("acessed", "accessed"),
+    ("Rocklan", "Rockland"),
+    ("El Tover", "El Tovar"),
+]
+
 # Longest phrases first so shorter fragments do not eat a longer note.
 COVID_PHRASES = [
     "Since it's in clubhouse-masks are required",
@@ -166,6 +189,49 @@ def tidy_extra(text: str) -> str:
     return cleaned
 
 
+def strip_zero_width(value: Any) -> Any:
+    if not isinstance(value, str) or not value:
+        return value
+    return ZERO_WIDTH_RE.sub("", value)
+
+
+def preserve_case(original: str, replacement: str) -> str:
+    if original.isupper():
+        return replacement.upper()
+    if original[:1].isupper():
+        parts = replacement.split(" ")
+        return " ".join(part[:1].upper() + part[1:] if part else part for part in parts)
+    return replacement.lower()
+
+
+def apply_spelling(value: Any) -> Any:
+    if not isinstance(value, str) or not value:
+        return value
+    text = value
+    for wrong, right in SPELLING_FIXES:
+        pattern = re.compile(rf"\b{re.escape(wrong)}\b", re.IGNORECASE)
+
+        def repl(match: re.Match[str], replacement: str = right) -> str:
+            return preserve_case(match.group(0), replacement)
+
+        text = pattern.sub(repl, text)
+    return text
+
+
+def clean_meeting_strings(meeting: dict[str, Any]) -> list[str]:
+    changed: list[str] = []
+    for field, value in list(meeting.items()):
+        if not isinstance(value, str):
+            continue
+        cleaned = strip_zero_width(value)
+        if field != "url":
+            cleaned = apply_spelling(cleaned)
+        if cleaned != value:
+            meeting[field] = cleaned
+            changed.append(field)
+    return changed
+
+
 def clean_covid_extra(extra: Any) -> Any:
     if not isinstance(extra, str) or not extra:
         return extra
@@ -266,6 +332,13 @@ def load_json(path: str) -> Any:
         return json.load(handle)
 
 
+def clean_all_meetings(meetings: list[dict[str, Any]]) -> None:
+    for meeting in meetings:
+        changed = clean_meeting_strings(meeting)
+        if changed:
+            log(f"corrections: cleaned {', '.join(changed)} on {meeting.get('name')}")
+
+
 def apply_to_meetings(meetings: list[dict[str, Any]], rules: list[Any] | None = None) -> list[dict[str, Any]]:
     if rules is None:
         try:
@@ -279,7 +352,9 @@ def apply_to_meetings(meetings: list[dict[str, Any]], rules: list[Any] | None = 
         except Exception as exc:
             log(f"corrections: could not read corrections.json ({type(exc).__name__}: {exc}); skipping rules")
             rules = []
+    clean_all_meetings(meetings)
     meetings, _ = apply_rules(meetings, rules)
+    clean_all_meetings(meetings)
     clean_extras(meetings)
     return meetings
 
